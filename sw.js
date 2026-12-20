@@ -1,6 +1,6 @@
 /* Service worker del Código Municipal CR: navegación red-primero (contenido
    fresco, caché de respaldo offline) y caché-primero para activos estáticos. */
-const CACHE = 'cm-cr-v5';
+const CACHE = 'cm-cr-v6';
 const ARCHIVOS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', function (e) {
