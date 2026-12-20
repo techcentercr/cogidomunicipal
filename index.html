@@ -2997,6 +2997,22 @@ async function elegirModeloGemini(urlBase, clave, signal){
     return null;
   }
 }
+/* Los Gemini 3.x razonan antes de responder (nivel «medium» por defecto), lo que
+   puede tardar decenas de segundos. Se pide razonamiento «low» para respuestas
+   rápidas; si el modelo no acepta ese parámetro (HTTP 400), se reintenta sin él. */
+const PENSAMIENTO_GEMINI = { thinkingLevel: 'low' };
+async function fetchGemini(pedir, modelo){
+  let res = await pedir(modelo, true);
+  if (res.status === 400){
+    let t = '';
+    try { t = await res.clone().text(); } catch (e) {}
+    if (/thinking/i.test(t)) res = await pedir(modelo, false);
+  }
+  return res;
+}
+function configGemini(base, conPensamiento){
+  return conPensamiento ? Object.assign({}, base, { thinkingConfig: PENSAMIENTO_GEMINI }) : base;
+}
 function guardarModeloGemini(modelo){
   try {
     const c = JSON.parse(localStorage.getItem(LS_CLAVE) || 'null');
@@ -3088,7 +3104,7 @@ function borrarConfig(){
 }
 function mensajeError(err){
   const m = String(err && err.message || err);
-  if (err && err.name === 'TimeoutError' || /superó el tiempo máximo/i.test(m)) return 'La consulta superó el tiempo máximo y se canceló. Revisa tu conexión y vuelve a intentarlo.';
+  if (err && err.name === 'TimeoutError' || /superó el tiempo máximo/i.test(m)) return 'La consulta superó el tiempo máximo y se canceló: el modelo tardó demasiado en responder o la conexión es lenta. Vuelve a intentarlo o escribe otro modelo (p. ej. uno «flash-lite», más rápido) en el campo «Modelo».';
   if (/HTTP 401|HTTP 403/.test(m)) return 'Clave de API inválida o sin permisos (HTTP 401/403). Revisa la clave.';
   if (/HTTP 404/.test(m)) return 'Endpoint o modelo no encontrado (HTTP 404). Revisa la URL base y el nombre del modelo.';
   if (/HTTP 429/.test(m)) return 'Límite de solicitudes alcanzado (HTTP 429). Espera e intenta de nuevo.';
@@ -3113,21 +3129,21 @@ async function probarConexion(){
   est.textContent = 'Probando conexión…';
   est.className = '';
   const ctrl = new AbortController();
-  const { signal, limpiar } = senalConLimite(ctrl, 15000);
+  const { signal, limpiar } = senalConLimite(ctrl, 45000);
   try {
     let salida = '';
     if (c.proveedor === 'gemini'){
       const gUrl = c.urlBase || PROVEEDORES.gemini.url;
       let gMod = c.modelo || PROVEEDORES.gemini.modelo;
-      const pedir = function(modelo){
+      const pedir = function(modelo, conPensamiento){
         return fetch(gUrl + '/models/' + encodeURIComponent(modelo) + ':generateContent', {
           method: 'POST',
           signal: signal,
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': c.apiKey },
-          body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'Responde exactamente: OK' }] }], generationConfig: { maxOutputTokens: 2000 } })
+          body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'Responde exactamente: OK' }] }], generationConfig: configGemini({ maxOutputTokens: 2000 }, conPensamiento) })
         });
       };
-      let res = await pedir(gMod);
+      let res = await fetchGemini(pedir, gMod);
       if (res.status === 404){
         // el modelo no existe para esta clave: elegir uno disponible y reintentar
         est.textContent = 'El modelo «' + gMod + '» no está disponible; buscando uno compatible con tu clave…';
@@ -3135,7 +3151,7 @@ async function probarConexion(){
         if (nuevo && nuevo !== gMod){
           gMod = nuevo;
           document.getElementById('cfg-modelo').value = nuevo;
-          res = await pedir(gMod);
+          res = await fetchGemini(pedir, gMod);
         }
       } else {
         elegirModeloGemini(gUrl, c.apiKey).catch(function(){}); // solo llena la lista de sugerencias
@@ -3238,7 +3254,7 @@ function contextoParaIA(fuentes){
       (a.texto || '').slice(0, 1200);
   }).join('\n\n---\n\n');
 }
-const TIEMPO_IA_MS = 90000;
+const TIEMPO_IA_MS = 120000;
 function senalConLimite(control, ms){
   // combina el aborto manual con un temporizador de tiempo máximo
   if (typeof AbortSignal !== 'undefined' && AbortSignal.any && AbortSignal.timeout){
@@ -3275,7 +3291,7 @@ async function llamarIA(pregunta, fuentes){
       const gUrl = cfg.urlBase || PROVEEDORES.gemini.url;
       let gMod = cfg.modelo || PROVEEDORES.gemini.modelo;
       const salida = cont.querySelector('.respuesta-texto');
-      const pedir = function(modelo){
+      const pedir = function(modelo, conPensamiento){
         return fetch(gUrl + '/models/' + encodeURIComponent(modelo) + ':streamGenerateContent?alt=sse', {
           method: 'POST',
           signal: signal,
@@ -3283,11 +3299,11 @@ async function llamarIA(pregunta, fuentes){
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: PROMPT_SISTEMA }] },
             contents: [{ role: 'user', parts: [{ text: consulta }] }],
-            generationConfig: { temperature: 0.2 }
+            generationConfig: configGemini({ temperature: 0.2 }, conPensamiento)
           })
         });
       };
-      let res = await pedir(gMod);
+      let res = await fetchGemini(pedir, gMod);
       if (res.status === 404){
         // modelo retirado o inexistente: elegir uno disponible, recordarlo y reintentar una vez
         const nuevo = await elegirModeloGemini(gUrl, cfg.apiKey, signal);
@@ -3296,7 +3312,7 @@ async function llamarIA(pregunta, fuentes){
           cfg.modelo = nuevo;
           guardarModeloGemini(nuevo);
           actualizarChipModo();
-          res = await pedir(gMod);
+          res = await fetchGemini(pedir, gMod);
         }
       }
       if (!res.ok) throw new Error('HTTP ' + res.status + (await textoError(res)));
