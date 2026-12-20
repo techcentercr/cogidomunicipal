@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://techcentercr.github.io/codigo-municipal-cr/sitemap.xml
