@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://techcentercr.github.io/codigo-municipal-cr/sitemap.xml
+Sitemap: https://techcentercr.github.io/cogidomunicipal/sitemap.xml
