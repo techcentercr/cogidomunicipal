@@ -3229,6 +3229,8 @@ function puntaje(a, terminos){
     p += Math.min(oc, 8) * 3;
   }
   if (nqTerminos && numeroTxt.startsWith(nqTerminos)) p += 40;
+  // la frase completa buscada aparece en el título del artículo («requisitos para ser alcalde»)
+  if (nqTerminos && nqTerminos.length > 6 && nt.includes(nqTerminos.trim())) p += 60;
   return p;
 }
 let nqTerminos = null;
@@ -3238,7 +3240,7 @@ function filtrarVigentes(lista){
 }
 function refiltrarResultados(){
   if (!ultimosConPuntaje) return;
-  const lista = filtrarVigentes(ultimosConPuntaje).filter(r => filtrosActivos()(r.a));
+  const lista = ultimosConPuntaje.filter(r => r.p === 1000 || ((!soloVigentes || (!r.a.anulado && !r.a.derogado)) && filtrosActivos()(r.a)));
   if (!lista.length){
     document.getElementById('fuentes').classList.add('oculto');
     document.getElementById('resultados').innerHTML = '<div class="sin-resu">Las coincidencias están en artículos derogados o anulados.<br>Desmarca «Solo vigentes» para consultarlos.</div>';
@@ -3251,8 +3253,30 @@ function contextoParaIA(fuentes){
     const estado = a.anulado ? ' [ARTÍCULO ANULADO]' : (a.derogado ? ' [ARTÍCULO DEROGADO]' : '');
     return '[Art. ' + a.numero + (a.sufijo || '') + '] ' + (a.tema || '') + ' — ' + a.tituloLabel +
       (a.tituloNombre ? ': ' + a.tituloNombre : '') + ' · ' + a.capituloLabel + estado + '\n' +
-      (a.texto || '').slice(0, 1200);
+      // texto íntegro: el artículo más largo (art. 13) ronda 8000 caracteres, y
+      // recortarlo dejaba a la IA sin los incisos que se le preguntaban
+      (a.texto || '').slice(0, 12000);
   }).join('\n\n---\n\n');
+}
+/* Artículos citados explícitamente en la consulta: «artículo 13», «art. 85 bis»,
+   «arts. 13 y 14», «13 bis» o solo «13». Devuelve los objetos de ART, en orden. */
+function articulosMencionados(q){
+  const n = norm(q);
+  const claves = [];
+  const agregar = function(num, suf){ const k = num + '|' + (suf || ''); if (claves.indexOf(k) === -1) claves.push(k); };
+  const reArt = /\bart(?:iculos?|s?\.?)\s*(?:n\.?\s*[o°º]\.?\s*)?((?:\d{1,3}(?:\s*-?\s*(?:bis|ter))?(?:\s*(?:,|y|e|o|al)\s*)?)+)/g;
+  let m;
+  while ((m = reArt.exec(n)) !== null){
+    const reNum = /(\d{1,3})(?:\s*-?\s*(bis|ter))?/g;
+    let k;
+    while ((k = reNum.exec(m[1])) !== null) agregar(k[1], k[2]);
+  }
+  const solo = n.trim().match(/^(\d{1,3})(?:\s*-?\s*(bis|ter))?$/);
+  if (solo) agregar(solo[1], solo[2]);
+  return claves.map(function(c){
+    const p = c.split('|');
+    return ART.find(function(a){ return String(a.numero) === p[0] && (a.sufijo || '') === p[1]; });
+  }).filter(Boolean);
 }
 const TIEMPO_IA_MS = 120000;
 function senalConLimite(control, ms){
@@ -3414,13 +3438,20 @@ async function buscar(desdeRuta){
   if (!q){ cont.innerHTML = '<div class="sin-resu">Escribe una pregunta o palabra clave.</div>'; ultimosConPuntaje = null; return; }
   nqTerminos = norm(q);
   const sinos = expandir(q);
-  const terminos = nqTerminos.split(/\s+/).filter(t => t.length > 2).concat(sinos);
-  const conPuntaje = ART.map(a => ({ a: a, p: puntaje(a, terminos) })).filter(r => r.p > 0)
-    .filter(r => filtrosActivos()(r.a))
-    .sort((x, y) => y.p - x.p);
+  // «artículo», «art», «código», «municipal» aparecen en casi todo el texto: no ayudan a ordenar
+  const VACIAS = ['articulo', 'articulos', 'art.', 'arts', 'arts.', 'codigo', 'municipal', 'dice', 'que'];
+  const terminos = nqTerminos.split(/\s+/).filter(t => t.length > 2 && VACIAS.indexOf(t) === -1).concat(sinos);
+  const pedidos = articulosMencionados(q);
+  const idsPedidos = pedidos.map(a => a.id);
+  // los artículos citados por número van primero, aunque estén derogados o fuera del filtro de título
+  const conPuntaje = pedidos.map(a => ({ a: a, p: 1000 })).concat(
+    ART.filter(a => idsPedidos.indexOf(a.id) === -1)
+      .map(a => ({ a: a, p: puntaje(a, terminos) })).filter(r => r.p > 0)
+      .filter(r => filtrosActivos()(r.a))
+      .sort((x, y) => y.p - x.p));
   ultimosConPuntaje = conPuntaje; ultimosTerminos = terminos; ultimaConsulta = q;
   registrarHistorial(q);
-  const lista = filtrarVigentes(conPuntaje).filter(r => filtrosActivos()(r.a));
+  const lista = conPuntaje.filter(r => r.p === 1000 || ((!soloVigentes || (!r.a.anulado && !r.a.derogado)) && filtrosActivos()(r.a)));
   if (sinos.length) document.getElementById('sinonimos').textContent = 'Términos equivalentes usados: ' + sinos.join(', ') + '.';
   if (!lista.length){
     cont.innerHTML = '<div class="sin-resu">No encontré artículos ' + (soloVigentes ? 'vigentes ' : '') + 'para «' + esc(q) + '».' +
